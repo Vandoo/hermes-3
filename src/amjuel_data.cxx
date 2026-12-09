@@ -56,6 +56,7 @@ eval_amjuel_nT_fit(BoutReal T, BoutReal n,
  * @return BoutReal the fit in SI, units m^3/s, or eV m^3/s for energy loss
  */
 static BoutReal eval_amjuel_T_fit(BoutReal T, const std::vector<BoutReal>& coeff_table) {
+  T = std::clamp(T, 0.01, 1e4);
   const BoutReal lnT = log(T);
   BoutReal ln_sigmav = coeff_table[0];
   BoutReal lnT_n = lnT; // (lnT)^n

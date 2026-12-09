@@ -1,5 +1,6 @@
 #include "hermes_utils.hxx"
 #include "bout/mesh.hxx"
+#include <algorithm>
 #include <bout/constants.hxx>
 using bout::globals::mesh;
 
@@ -113,9 +114,9 @@ void NeutralBoundary::transform_impl(GuardedOptions& state) {
         Vn[im] = -Vn[i];
         NVn[im] = -NVn[i];
 
-        // Calculate midpoint values at wall
-        const BoutReal nnsheath = 0.5 * (Nn[im] + Nn[i]);
-        const BoutReal tnsheath = 0.5 * (Tn[im] + Tn[i]);
+        // Calculate midpoint values at wall (floor >= 0 against z-FFT undershoot)
+        const BoutReal nnsheath = std::max(0.5 * (Nn[im] + Nn[i]), 0.0);
+        const BoutReal tnsheath = std::max(0.5 * (Tn[im] + Tn[i]), 0.0);
 
         // Thermal speed
         const BoutReal v_th =
@@ -178,9 +179,9 @@ void NeutralBoundary::transform_impl(GuardedOptions& state) {
         Vn[ip] = -Vn[i];
         NVn[ip] = -NVn[i];
 
-        // Calculate midpoint values at wall
-        const BoutReal nnsheath = 0.5 * (Nn[ip] + Nn[i]);
-        const BoutReal tnsheath = 0.5 * (Tn[ip] + Tn[i]);
+        // Calculate midpoint values at wall (floor >= 0 against z-FFT undershoot)
+        const BoutReal nnsheath = std::max(0.5 * (Nn[ip] + Nn[i]), 0.0);
+        const BoutReal tnsheath = std::max(0.5 * (Tn[ip] + Tn[i]), 0.0);
 
         // Thermal speed
         const BoutReal v_th =
@@ -226,9 +227,9 @@ void NeutralBoundary::transform_impl(GuardedOptions& state) {
           auto i = indexAt(Nn, mesh->xend, iy, iz);      // Final domain cell
           auto ig = indexAt(Nn, mesh->xend + 1, iy, iz); // Guard cell
 
-          // Calculate midpoint values at wall
-          const BoutReal nnsheath = 0.5 * (Nn[ig] + Nn[i]);
-          const BoutReal tnsheath = 0.5 * (Tn[ig] + Tn[i]);
+          // Calculate midpoint values at wall (floor >= 0 against z-FFT undershoot)
+          const BoutReal nnsheath = std::max(0.5 * (Nn[ig] + Nn[i]), 0.0);
+          const BoutReal tnsheath = std::max(0.5 * (Tn[ig] + Tn[i]), 0.0);
 
           // Thermal speed of static Maxwellian in one direction
           const BoutReal v_th =
@@ -285,9 +286,9 @@ void NeutralBoundary::transform_impl(GuardedOptions& state) {
           auto i = indexAt(Nn, mesh->xstart, iy, iz);      // Final domain cell
           auto ig = indexAt(Nn, mesh->xstart - 1, iy, iz); // Guard cell
 
-          // Calculate midpoint values at wall
-          const BoutReal nnsheath = 0.5 * (Nn[ig] + Nn[i]);
-          const BoutReal tnsheath = 0.5 * (Tn[ig] + Tn[i]);
+          // Calculate midpoint values at wall (floor >= 0 against z-FFT undershoot)
+          const BoutReal nnsheath = std::max(0.5 * (Nn[ig] + Nn[i]), 0.0);
+          const BoutReal tnsheath = std::max(0.5 * (Tn[ig] + Tn[i]), 0.0);
 
           // Thermal speed of static Maxwellian in one direction
           const BoutReal v_th =

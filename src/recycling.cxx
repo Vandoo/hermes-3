@@ -274,7 +274,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
           BoutReal tisheath = (T[i] + T[ig]) * 0.5;
           BoutReal visheath = (V[i] + V[ig]) * 0.5;
           BoutReal sheath_ion_heat_flow =
-              std::abs(gamma_i * nisheath * tisheath * visheath * daparsheath / volume);
+              std::abs(gamma_i * nisheath * tisheath * visheath * daparsheath);
 
           // Blend fast (ion energy) and thermal (constant energy) recycling
           // Calculate returning neutral heat flow in [W]
@@ -297,9 +297,9 @@ void Recycling::transform_impl(GuardedOptions& state) {
             BoutReal nnguard = SQ(Nn[i]) / Nnlim[is];
             BoutReal tnguard = SQ(Tn[i]) / Tnlim[is];
 
-            // Calculate wall conditions
-            BoutReal nnsheath = 0.5 * (Nn[i] + nnguard);
-            BoutReal tnsheath = 0.5 * (Tn[i] + tnguard);
+            // Calculate wall conditions (floor >= 0 against z-FFT undershoot)
+            BoutReal nnsheath = std::max(0.5 * (Nn[i] + nnguard), 0.0);
+            BoutReal tnsheath = std::max(0.5 * (Tn[i] + tnguard), 0.0);
             BoutReal v_th =
                 0.25 * sqrt(8 * tnsheath / (PI * AAn)); // Stangeby p.69 eqns. 2.21, 2.24
 
@@ -317,8 +317,8 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
             // Divide flows by volume to get sources
             // Save to pump diagnostic
-            channel.pump_density_source[i] = -pump_neutral_particle_sink;
-            channel.pump_energy_source[i] = -pump_neutral_energy_sink;
+            channel.pump_density_source[i] -= pump_neutral_particle_sink;
+            channel.pump_energy_source[i] -= pump_neutral_energy_sink;
           }
 
           // Put recycling sources into diagnostic
@@ -368,7 +368,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
           BoutReal tisheath = (T[i] + T[ig]) * 0.5;
           BoutReal visheath = (V[i] + V[ig]) * 0.5;
           BoutReal sheath_ion_heat_flow =
-              std::abs(gamma_i * nisheath * tisheath * visheath * daparsheath / volume);
+              std::abs(gamma_i * nisheath * tisheath * visheath * daparsheath);
 
           // Blend fast (ion energy) and thermal (constant energy) recycling
           // Calculate returning neutral heat flow in [W]
@@ -391,9 +391,9 @@ void Recycling::transform_impl(GuardedOptions& state) {
             BoutReal nnguard = SQ(Nn[i]) / Nnlim[is];
             BoutReal tnguard = SQ(Tn[i]) / Tnlim[is];
 
-            // Calculate wall conditions
-            BoutReal nnsheath = 0.5 * (Nn[i] + nnguard);
-            BoutReal tnsheath = 0.5 * (Tn[i] + tnguard);
+            // Calculate wall conditions (floor >= 0 against z-FFT undershoot)
+            BoutReal nnsheath = std::max(0.5 * (Nn[i] + nnguard), 0.0);
+            BoutReal tnsheath = std::max(0.5 * (Tn[i] + tnguard), 0.0);
             BoutReal v_th =
                 0.25 * sqrt(8 * tnsheath / (PI * AAn)); // Stangeby p.69 eqns. 2.21, 2.24
 
@@ -411,8 +411,8 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
             // Divide flows by volume to get sources
             // Save to pump diagnostic
-            channel.pump_density_source[i] = -pump_neutral_particle_sink;
-            channel.pump_energy_source[i] = -pump_neutral_energy_sink;
+            channel.pump_density_source[i] -= pump_neutral_particle_sink;
+            channel.pump_energy_source[i] -= pump_neutral_energy_sink;
           }
 
           // Put recycling sources into diagnostic
@@ -492,8 +492,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
             // Blend fast (ion energy) and thermal (constant energy) recycling
             // Calculate returning neutral heat flow in [W]
             BoutReal recycle_energy_flow =
-                ion_energy_flow * channel.sol_multiplier
-                    * channel.sol_fast_recycle_energy_factor
+                ion_energy_flow * multiplier * channel.sol_fast_recycle_energy_factor
                     * channel.sol_fast_recycle_fraction // Fast recycling part
                 + recycle_particle_flow * (1 - channel.sol_fast_recycle_fraction)
                       * channel.sol_energy; // Thermal recycling part
@@ -517,9 +516,9 @@ void Recycling::transform_impl(GuardedOptions& state) {
               BoutReal nnguard = SQ(Nn[i]) / Nnlim[is];
               BoutReal tnguard = SQ(Tn[i]) / Tnlim[is];
 
-              // Calculate wall conditions
-              BoutReal nnsheath = 0.5 * (Nn[i] + nnguard);
-              BoutReal tnsheath = 0.5 * (Tn[i] + tnguard);
+              // Calculate wall conditions (floor >= 0 against z-FFT undershoot)
+              BoutReal nnsheath = std::max(0.5 * (Nn[i] + nnguard), 0.0);
+              BoutReal tnsheath = std::max(0.5 * (Tn[i] + tnguard), 0.0);
               BoutReal v_th =
                   0.25
                   * sqrt(8 * tnsheath / (PI * AAn)); // Stangeby p.69 eqns. 2.21, 2.24
@@ -553,17 +552,16 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
               // Divide flows by volume to get sources
               // Save to pump diagnostic
-              channel.pump_density_source(mesh->xend, iy, iz) =
-                  -pump_neutral_particle_sink;
-              channel.pump_energy_source(mesh->xend, iy, iz) = -pump_neutral_energy_sink;
-
-            } else {
-              // Save to wall diagnostic (pump sinks are 0 if not on pump)
-              channel.wall_recycle_density_source(mesh->xend, iy, iz) +=
-                  recycle_particle_flow / volume;
-              channel.wall_recycle_energy_source(mesh->xend, iy, iz) +=
-                  recycle_energy_flow / volume;
+              channel.pump_density_source(mesh->xend, iy, iz) -=
+                  pump_neutral_particle_sink;
+              channel.pump_energy_source(mesh->xend, iy, iz) -= pump_neutral_energy_sink;
             }
+
+            // Save to wall diagnostic
+            channel.wall_recycle_density_source(mesh->xend, iy, iz) +=
+                recycle_particle_flow / volume;
+            channel.wall_recycle_energy_source(mesh->xend, iy, iz) +=
+                recycle_energy_flow / volume;
 
             // Save to solver
             density_source(mesh->xend, iy, iz) +=
@@ -616,8 +614,7 @@ void Recycling::transform_impl(GuardedOptions& state) {
               // Blend fast (ion energy) and thermal (constant energy) recycling
               // Calculate returning neutral heat flow in [W]
               BoutReal recycle_energy_flow =
-                  ion_energy_flow * channel.pfr_multiplier
-                      * channel.pfr_fast_recycle_energy_factor
+                  ion_energy_flow * multiplier * channel.pfr_fast_recycle_energy_factor
                       * channel.pfr_fast_recycle_fraction // Fast recycling part
                   + recycle_particle_flow * (1 - channel.pfr_fast_recycle_fraction)
                         * channel.pfr_energy; // Thermal recycling part
@@ -642,9 +639,9 @@ void Recycling::transform_impl(GuardedOptions& state) {
                 BoutReal nnguard = SQ(Nn[i]) / Nnlim[is];
                 BoutReal tnguard = SQ(Tn[i]) / Tnlim[is];
 
-                // Calculate wall conditions
-                BoutReal nnsheath = 0.5 * (Nn[i] + nnguard);
-                BoutReal tnsheath = 0.5 * (Tn[i] + tnguard);
+                // Calculate wall conditions (floor >= 0 against z-FFT undershoot)
+                BoutReal nnsheath = std::max(0.5 * (Nn[i] + nnguard), 0.0);
+                BoutReal tnsheath = std::max(0.5 * (Tn[i] + tnguard), 0.0);
                 BoutReal v_th =
                     0.25
                     * sqrt(8 * tnsheath / (PI * AAn)); // Stangeby p.69 eqns. 2.21, 2.24
@@ -680,18 +677,17 @@ void Recycling::transform_impl(GuardedOptions& state) {
 
                 // Divide flows by volume to get sources
                 // Save to pump diagnostic
-                channel.pump_density_source(mesh->xstart, iy, iz) =
-                    -pump_neutral_particle_sink;
-                channel.pump_energy_source(mesh->xstart, iy, iz) =
-                    -pump_neutral_energy_sink;
-
-              } else {
-                // Save to wall diagnostic (pump sinks are 0 if not on pump)
-                channel.wall_recycle_density_source(mesh->xstart, iy, iz) +=
-                    recycle_particle_flow / volume - pump_neutral_particle_sink;
-                channel.wall_recycle_energy_source(mesh->xstart, iy, iz) +=
-                    recycle_energy_flow / volume - pump_neutral_energy_sink;
+                channel.pump_density_source(mesh->xstart, iy, iz) -=
+                    pump_neutral_particle_sink;
+                channel.pump_energy_source(mesh->xstart, iy, iz) -=
+                    pump_neutral_energy_sink;
               }
+
+              // Save to wall diagnostic, pumped or not (pump sinks have their own)
+              channel.wall_recycle_density_source(mesh->xstart, iy, iz) +=
+                  recycle_particle_flow / volume;
+              channel.wall_recycle_energy_source(mesh->xstart, iy, iz) +=
+                  recycle_energy_flow / volume;
 
               // Save to solver
               density_source(mesh->xstart, iy, iz) +=
