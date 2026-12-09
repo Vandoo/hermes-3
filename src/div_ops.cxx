@@ -310,6 +310,7 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
       }
     }
 
+    FV::MC x_limiter;
     for (int i = xs; i <= xe; i++) {
       for (int j = mesh->ystart - 1; j <= mesh->yend; j++) {
         for (int k = 0; k < mesh->LocalNz; k++) {
@@ -326,22 +327,20 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
           // Advection velocity across cell face
           BoutReal Vx = 0.5 * (coord->J(i + 1, j, k) + coord->J(i, j, k)) * f_R;
 
-          // Fromm method
+          // Monotonised Central (MC) TVD reconstruction (replaces unlimited Fromm)
           BoutReal flux = Vx;
           if (Vx > 0) {
             // Right boundary of cell (i,j,k)
-            BoutReal nval = n(i, j, k) + 0.25 * (n(i + 1, j, k) - n(i - 1, j, k));
-            if (positive && (nval < 0.0)) {
-              // Limit value to positive
-              nval = 0.0;
-            }
+            FV::Stencil1D s{.c = n(i, j, k), .m = n(i - 1, j, k), .p = n(i + 1, j, k)};
+            x_limiter(s);
+            BoutReal nval = positive ? std::max(s.R, 0.0) : s.R;
             flux *= nval;
           } else {
             // Left boundary of cell (i+1,j,k)
-            BoutReal nval = n(i + 1, j, k) - 0.25 * (n(i + 2, j, k) - n(i, j, k));
-            if (positive && (nval < 0.0)) {
-              nval = 0.0;
-            }
+            FV::Stencil1D s{
+                .c = n(i + 1, j, k), .m = n(i, j, k), .p = n(i + 2, j, k)};
+            x_limiter(s);
+            BoutReal nval = positive ? std::max(s.L, 0.0) : s.L;
             flux *= nval;
           }
 
@@ -359,78 +358,167 @@ Field3D Div_n_bxGrad_f_B_XPPM(const Field3D& n, const Field3D& f, bool bndry_flu
     mesh->communicate(dfdx);
     dfdx.applyBoundary("neumann");
 
-    // This calculation is in field aligned coordinates
-    dfdx = toFieldAligned(dfdx);
-    Field3D n_fa = toFieldAligned(n);
-
-    Field3D yresult{zeroFrom(n_fa)};
-
-    for (int i = mesh->xstart; i <= mesh->xend; i++) {
-      int ys = mesh->ystart - 1;
-      int ye = mesh->yend;
-
-      if (!bndry_flux && !mesh->periodicY(i)) {
-        // No boundary fluxes
-        if (mesh->firstY(i)) {
-          // At an inner boundary
-          ys = mesh->ystart;
+    FV::MC y_limiter;
+#if not(BOUT_USE_METRIC_3D)
+    const bool use_shifted =
+        (n.getDirectionY() == YDirectionType::Standard)
+        && (dfdx.getDirectionY() == YDirectionType::Standard) && (mesh->LocalNz > 1)
+        && (mesh->ystart >= 2) && (mesh->LocalNy - mesh->yend - 1 >= 2)
+        && (dynamic_cast<const ShiftedMetric*>(&coord->getParallelTransform())
+            != nullptr);
+    if (use_shifted) {
+      // Own-frame TVD reconstruction + conservative relative-shift transfer.
+      // Preserves positivity at empty cells for positive=true and retains signed
+      // conservative transport for positive=false (momentum).
+      Field3D q{zeroFrom(dfdx)};
+      Matrix<BoutReal> n_min(mesh->LocalNx, mesh->LocalNy);
+      Matrix<BoutReal> n_max(mesh->LocalNx, mesh->LocalNy);
+      for (int i = mesh->xstart; i <= mesh->xend; ++i) {
+        for (int j = 0; j < mesh->LocalNy; ++j) {
+          const BoutReal metric_fac =
+              coord->g11(i, j) * coord->g23(i, j) / SQ(coord->Bxy()(i, j));
+          BoutReal lo = n(i, j, 0), hi = lo;
+          q(i, j, 0) = metric_fac * dfdx(i, j, 0);
+          for (int k = 1; k < mesh->LocalNz; ++k) {
+            const BoutReal nv = n(i, j, k);
+            lo = std::min(lo, nv);
+            hi = std::max(hi, nv);
+            q(i, j, k) = metric_fac * dfdx(i, j, k);
+          }
+          n_min(i, j) = lo;
+          n_max(i, j) = hi;
         }
-        if (mesh->lastY(i)) {
-          // At outer boundary
-          ye = mesh->yend - 1;
+      }
+
+      auto n_nb = FV::detail::transferFromRows(n, {1, -1});
+      auto q_nb = FV::detail::transferFromRows(q, {1, -1});
+      const Field3D& n_up = n_nb[0];
+      const Field3D& n_dn = n_nb[1];
+      const Field3D& q_up = q_nb[0];
+      const Field3D& q_dn = q_nb[1];
+
+      Field3D up{zeroFrom(n)}, dn{zeroFrom(n)};
+      for (int i = mesh->xstart; i <= mesh->xend; ++i) {
+        const bool periodic = mesh->periodicY(i);
+        const int lo = (!mesh->firstY(i) || periodic) ? mesh->ystart - 1 : mesh->ystart;
+        const int hi = (!mesh->lastY(i) || periodic) ? mesh->yend + 1 : mesh->yend;
+        for (int j = lo; j <= hi; ++j) {
+          const BoutReal j_fac_up = -0.25 * (coord->J(i, j + 1) + coord->J(i, j));
+          const BoutReal j_fac_dn = -0.25 * (coord->J(i, j) + coord->J(i, j - 1));
+          const bool at_upper_bndry = !periodic && mesh->lastY(i) && (j == mesh->yend);
+          const bool at_lower_bndry = !periodic && mesh->firstY(i) && (j == mesh->ystart);
+          for (int k = 0; k < mesh->LocalNz; ++k) {
+            FV::Stencil1D s{
+                .c = n(i, j, k),
+                .m = std::clamp(n_dn(i, j, k), n_min(i, j - 1), n_max(i, j - 1)),
+                .p = std::clamp(n_up(i, j, k), n_min(i, j + 1), n_max(i, j + 1))};
+            y_limiter(s);
+            const BoutReal nval_R = positive ? std::max(s.R, 0.0) : s.R;
+            const BoutReal nval_L = positive ? std::max(s.L, 0.0) : s.L;
+
+            if (!at_upper_bndry || bndry_flux) {
+              const BoutReal Vy_up = j_fac_up * (q_up(i, j, k) + q(i, j, k));
+              up(i, j, k) = std::max(Vy_up, 0.0) * nval_R;
+            }
+            if (!at_lower_bndry || bndry_flux) {
+              const BoutReal Vy_dn = j_fac_dn * (q(i, j, k) + q_dn(i, j, k));
+              dn(i, j, k) = std::max(-Vy_dn, 0.0) * nval_L;
+            }
+          }
         }
       }
 
-      for (int j = ys; j <= ye; j++) {
-        for (int k = 0; k < mesh->LocalNz; k++) {
-          // Y flow
+      auto below = std::move(FV::detail::transferFromRows(up, {-1})[0]);
+      auto above = std::move(FV::detail::transferFromRows(dn, {1})[0]);
+      if (positive) {
+        FV::detail::clipTransferredRows(mesh, below, up, above, dn);
+      }
 
-          // Average dfdx to upper Y boundary
-          BoutReal f_U =
-              0.5
-              * ((coord->g11(i, j + 1, k) * coord->g23(i, j + 1, k)
-                  / SQ(coord->Bxy()(i, j + 1, k)))
-                     * dfdx(i, j + 1, k)
-                 + (coord->g11(i, j, k) * coord->g23(i, j, k) / SQ(coord->Bxy()(i, j, k)))
-                       * dfdx(i, j, k));
-
-          BoutReal Vy = -0.5 * (coord->J(i, j + 1, k) + coord->J(i, j, k)) * f_U;
-
-          if (mesh->firstY(i) && !mesh->periodicY(i) && (j == mesh->ystart - 1)) {
-            // Lower y boundary. Allow flows out of the domain only
-            Vy = std::min(Vy, 0.0);
+      for (int i = mesh->xstart; i <= mesh->xend; ++i) {
+        for (int j = mesh->ystart; j <= mesh->yend; ++j) {
+          const BoutReal inv_dyJ = 1.0 / (coord->dy(i, j) * coord->J(i, j));
+          for (int k = 0; k < mesh->LocalNz; ++k) {
+            result(i, j, k) +=
+                (up(i, j, k) + dn(i, j, k) - below(i, j, k) - above(i, j, k)) * inv_dyJ;
           }
-          if (mesh->lastY(i) && !mesh->periodicY(i) && (j == mesh->yend)) {
-            // Upper y boundary
-            Vy = std::max(Vy, 0.0);
-          }
-
-          // Fromm method
-          BoutReal flux = Vy;
-          if (Vy > 0) {
-            // Right boundary of cell (i,j,k)
-            BoutReal nval =
-                n_fa(i, j, k) + 0.25 * (n_fa(i, j + 1, k) - n_fa(i, j - 1, k));
-            if (positive && (nval < 0.0)) {
-              nval = 0.0;
-            }
-            flux *= nval;
-          } else {
-            // Left boundary of cell (i,j+1,k)
-            BoutReal nval =
-                n_fa(i, j + 1, k) - 0.25 * (n_fa(i, j + 2, k) - n_fa(i, j, k));
-            if (positive && (nval < 0.0)) {
-              nval = 0.0;
-            }
-            flux *= nval;
-          }
-
-          yresult(i, j, k) += flux / (coord->dy(i, j, k) * coord->J(i, j, k));
-          yresult(i, j + 1, k) -= flux / (coord->dy(i, j + 1, k) * coord->J(i, j + 1, k));
         }
       }
+    } else
+#endif
+    {
+      // Field-aligned fallback (e.g. 2D/axisymmetric LocalNz == 1, 3D metric, or FCI)
+      dfdx = toFieldAligned(dfdx);
+      Field3D n_fa = toFieldAligned(n);
+
+      Field3D yresult{zeroFrom(n_fa)};
+
+      for (int i = mesh->xstart; i <= mesh->xend; i++) {
+        int ys = mesh->ystart - 1;
+        int ye = mesh->yend;
+
+        if (!bndry_flux && !mesh->periodicY(i)) {
+          // No boundary fluxes
+          if (mesh->firstY(i)) {
+            // At an inner boundary
+            ys = mesh->ystart;
+          }
+          if (mesh->lastY(i)) {
+            // At outer boundary
+            ye = mesh->yend - 1;
+          }
+        }
+
+        for (int j = ys; j <= ye; j++) {
+          for (int k = 0; k < mesh->LocalNz; k++) {
+            // Y flow
+
+            // Average dfdx to upper Y boundary
+            BoutReal f_U =
+                0.5
+                * ((coord->g11(i, j + 1, k) * coord->g23(i, j + 1, k)
+                    / SQ(coord->Bxy()(i, j + 1, k)))
+                       * dfdx(i, j + 1, k)
+                   + (coord->g11(i, j, k) * coord->g23(i, j, k)
+                      / SQ(coord->Bxy()(i, j, k)))
+                         * dfdx(i, j, k));
+
+            BoutReal Vy = -0.5 * (coord->J(i, j + 1, k) + coord->J(i, j, k)) * f_U;
+
+            if (mesh->firstY(i) && !mesh->periodicY(i) && (j == mesh->ystart - 1)) {
+              // Lower y boundary. Allow flows out of the domain only
+              Vy = std::min(Vy, 0.0);
+            }
+            if (mesh->lastY(i) && !mesh->periodicY(i) && (j == mesh->yend)) {
+              // Upper y boundary
+              Vy = std::max(Vy, 0.0);
+            }
+
+            // Monotonised Central (MC) TVD reconstruction
+            BoutReal flux = Vy;
+            if (Vy > 0) {
+              FV::Stencil1D s{.c = n_fa(i, j, k),
+                              .m = n_fa(i, j - 1, k),
+                              .p = n_fa(i, j + 1, k)};
+              y_limiter(s);
+              BoutReal nval = positive ? std::max(s.R, 0.0) : s.R;
+              flux *= nval;
+            } else {
+              FV::Stencil1D s{.c = n_fa(i, j + 1, k),
+                              .m = n_fa(i, j, k),
+                              .p = n_fa(i, j + 2, k)};
+              y_limiter(s);
+              BoutReal nval = positive ? std::max(s.L, 0.0) : s.L;
+              flux *= nval;
+            }
+
+            yresult(i, j, k) += flux / (coord->dy(i, j, k) * coord->J(i, j, k));
+            yresult(i, j + 1, k) -=
+                flux / (coord->dy(i, j + 1, k) * coord->J(i, j + 1, k));
+          }
+        }
+      }
+      result += fromFieldAligned(yresult);
     }
-    result += fromFieldAligned(yresult);
   }
 
   return result;

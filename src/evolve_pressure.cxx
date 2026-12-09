@@ -246,9 +246,11 @@ void EvolvePressure::transform_impl(GuardedOptions& state) {
   // Not using density boundary condition
   N = getNoBoundary<Field3D>(species["density"]);
 
+  P_solver = P; // Save pressure as calculated by the solver
   Field3DParallel Pfloor = floor(P, 0.0);
   T = Pfloor / softFloor(N, density_floor);
   Pfloor = N * T; // Ensure consistency
+  P_err = Pfloor - P_solver;
 
   set(species["pressure"], Pfloor);
   set(species["temperature"], T);
@@ -259,13 +261,15 @@ void EvolvePressure::finally(const Options& state) {
   // Get the section containing this species
   const auto& species = state["species"][name];
 
-  // Get updated pressure and temperature with boundary conditions
-  P = get<Field3D>(species["pressure"]);
+  // Get updated pressure and temperature with boundary conditions.
+  // Floor >= 0 after SheathBoundary's z-FFT round-trip so shifted-frame FV operators
+  // never see ~-1e-19 round-off on empty cells; unfloored P_solver is restored below.
+  P = floor(get<Field3D>(species["pressure"]), 0.0);
   if (!P.isFci()) {
     P.clearParallelSlices();
   }
 
-  const Field3DParallel Pfloor = floor(P, 0.0); // Restricted to never go below zero
+  const Field3DParallel Pfloor = P; // Restricted to never go below zero
 
   T = get<Field3D>(species["temperature"]);
   N = get<Field3D>(species["density"]);
@@ -327,9 +331,11 @@ void EvolvePressure::finally(const Options& state) {
       // Viscous heating coming from numerical viscosity from the Lax flux
       const Field3D Nlim = softFloor(N, density_floor);
       const BoutReal AA = get<BoutReal>(species["AA"]); // Atomic mass
+      // Same limiter as Div_par_fvv in evolve_momentum and Div_par_mod in density
       Sp_nvh = (2. / 3) * AA
-               * FV::Div_par_fvv_heating(Nlim, V, fastest_wave, flow_ylow_viscous_heating,
-                                         fix_momentum_boundary_flux);
+               * FV::Div_par_fvv_heating<hermes::Limiter>(
+                   Nlim, V, fastest_wave, flow_ylow_viscous_heating,
+                   fix_momentum_boundary_flux);
       flow_ylow_viscous_heating *= AA;
       flow_ylow += flow_ylow_viscous_heating;
       if (numerical_viscous_heating) {
@@ -402,9 +408,9 @@ void EvolvePressure::finally(const Options& state) {
   ddt(P) += Sp;
 
   if (damp_p_nt) {
-    // Term to force evolved P towards N * T
-    // This is active when P < 0 or when N < density_floor
-    ddt(P) += N * T - P;
+    // Term to force evolved P_solver towards Pfloor = N * T
+    // This is active when P_solver < 0 or when N < density_floor
+    ddt(P) += P_err;
   }
 
   // Scale time derivatives
@@ -433,6 +439,13 @@ void EvolvePressure::finally(const Options& state) {
     if (species.isSet("energy_flow_ylow")) {
       flow_ylow += get<Field3D>(species["energy_flow_ylow"]);
     }
+  }
+
+  // Restore P to the value returned by the solver (preserving boundary guards)
+  // so restart and dump files contain the true solver state (mirrors EvolveMomentum).
+  if (!evolve_log) {
+    P_solver.setBoundaryTo(P);
+    P = P_solver;
   }
 }
 
